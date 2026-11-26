@@ -2,6 +2,7 @@ import { Device as Thinq2Device } from '../thinq2/device'
 import { type Connection } from '../homeassistant'
 import { type Metadata } from '../thinq'
 import WMVEM1825 from './WMVEM1825'
+import { SIGNAL_COMPONENT } from './t2_device'
 
 // The appliance sends its door-open event only while idle. Opening the door during a cook sends a
 // pause event instead, with this payload byte set; a pause from the Stop key leaves it clear. The
@@ -54,6 +55,17 @@ const INFO_MODEL_OFFSET = 26
 const INFO_CLOCK_MARK = Buffer.from('43190041', 'hex')
 const INFO_CLOCK_OFFSET = 58
 
+// The Kitchen Timer counts down in every status record, minutes and seconds at rec[22..23], whatever the
+// cook state: one 4:00 timer (2026-11-19) went 3:59 to 0:00 a second at a time, through Done and Idle. No cook
+// record had them set. The timer's own 50-byte event says what it did, at buf[11]: 1 set, 2 started, 3 rang,
+// 0 cleared.
+const STATUS_RECORD_LEN = 46
+const TIMER_MINUTES_OFFSET = 22
+const TIMER_SECONDS_OFFSET = 23
+const TIMER_EVENT = Buffer.from('41b2000c2d', 'hex')
+const TIMER_EVENT_STATE_OFFSET = 11
+const TIMER_RANG = 3
+
 // LG MHES1738F over-the-range microwave. Status records, door events and hood commands match the
 // MVEM1825, but the vent fan has five speeds instead of two.
 export default class Device extends WMVEM1825 {
@@ -103,6 +115,23 @@ export default class Device extends WMVEM1825 {
                 device_class: 'duration',
                 unit_of_measurement: 's',
             },
+            timer_remaining: {
+                platform: 'sensor',
+                unique_id: '$deviceid-timer_remaining',
+                state_topic: '$this/timer_remaining',
+                name: 'Kitchen timer',
+                icon: 'mdi:timer-outline',
+                device_class: 'duration',
+                unit_of_measurement: 's',
+            },
+            timer_finished: {
+                platform: 'event',
+                unique_id: '$deviceid-timer_finished',
+                state_topic: '$this/timer_finished',
+                name: 'Kitchen timer finished',
+                event_types: ['finished'],
+            },
+            rssi: SIGNAL_COMPONENT,
             cook_hours: {
                 platform: 'sensor',
                 unique_id: '$deviceid-cook_hours',
@@ -122,6 +151,24 @@ export default class Device extends WMVEM1825 {
     private lastCookSeconds?: number
 
     processAABB(buf: Buffer) {
+        const rec =
+            buf[0] === 0x41 && buf[1] === 0xec && buf.length === 2 + 2 * STATUS_RECORD_LEN
+                ? buf.subarray(2 + STATUS_RECORD_LEN)
+                : buf[0] === 0x41 && buf[1] === 0xeb && buf.length === 2 + STATUS_RECORD_LEN
+                  ? buf.subarray(2)
+                  : undefined
+        if (rec) {
+            const [m, sec] = [rec[TIMER_MINUTES_OFFSET], rec[TIMER_SECONDS_OFFSET]]
+            if (m < 100 && sec < 60) this.publishProperty('timer_remaining', m * 60 + sec)
+            // the status record itself is WMVEM1825's
+        }
+        if (buf.length === 5 + buf[4] && buf.subarray(0, 5).equals(TIMER_EVENT)) {
+            if (buf[TIMER_EVENT_STATE_OFFSET] === TIMER_RANG)
+                this.HA.publishProperty(this.id, 'timer_finished', JSON.stringify({ event_type: 'finished' }), {
+                    retain: false,
+                })
+            return
+        }
         if (
             buf.length === TEMPERATURE_REPORT_LEN &&
             buf.subarray(0, 4).equals(TEMPERATURE_REPORT) &&

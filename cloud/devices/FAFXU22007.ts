@@ -6,6 +6,7 @@ import { allowExtendedType } from '@/util/casting'
 import AABBDevice from './aabb_device'
 import { Enum } from '@/util/enum'
 import { ENDING_MELODY } from './ending_melody'
+import { SIGNAL_COMPONENT } from './t2_device'
 
 // LG WM6700HBA front-load washer: long AABB frames carrying a 51-byte record.
 //
@@ -85,6 +86,10 @@ const SUMMARY_PREFIX = Buffer.from('0301010004050607', 'hex')
 const SUMMARY_RINSES_OFFSET = 13 + 20
 const SUMMARY_FILL_TEMP_OFFSET = 13 + 22
 const SUMMARY_TOP_SPIN_OFFSET = 13 + 32
+// body[15] tracks how much water a cycle should take, over thirteen cycles: 60 for the two 27-minute washes,
+// 65-69 for Normal washes, 73 for a Tub Clean, 80-84 for three 105-110-minute washes and 85 for both washes
+// with +1 Extra Rinse. Liters would fit the WM5500HVA, but no meter has checked it, so it goes out unitless.
+const SUMMARY_WATER_OFFSET = 13 + 15
 
 // The completion notification's u16 at buf[23..24] is the cycle's length in minutes: 147, 36, 37, 27, 133
 // and 84 (a Tub Clean) over six cycles, each matching its Detecting-to-End time.
@@ -593,6 +598,15 @@ export default class Device extends AABBDevice {
                             icon: 'mdi:rotate-right',
                             unit_of_measurement: 'rpm',
                         },
+                        water: {
+                            platform: 'sensor',
+                            unique_id: '$deviceid-water',
+                            state_topic: '$this/water',
+                            name: 'Last cycle water',
+                            icon: 'mdi:water',
+                            entity_category: 'diagnostic',
+                        },
+                        rssi: SIGNAL_COMPONENT,
                     }),
                     cycle_count: {
                         platform: 'sensor',
@@ -1066,6 +1080,8 @@ export default class Device extends AABBDevice {
                     this.peakWaterTemp = 0
                     const topSpin = buf[SUMMARY_TOP_SPIN_OFFSET]
                     if (topSpin > 0) this.publishProperty('top_spin', topSpin * 10)
+                    const water = buf[SUMMARY_WATER_OFFSET]
+                    if (water > 0) this.publishProperty('water', water)
                 }
                 return
         }

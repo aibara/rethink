@@ -1524,3 +1524,37 @@ describe('BDVG_FX0003_US drying log', () => {
         assert.equal(ha.devices[DEVICE_ID].properties.exhaust_temp, undefined)
     })
 })
+
+describe('BDVG_FX0003_US dryness and burner', () => {
+    test('publishes dryness from the wetter moisture reading, and the burner count', () => {
+        const { ha, thinq } = makeDevice()
+        const components = (ha.devices[DEVICE_ID].config as { components: Record<string, unknown> }).components
+        assert.ok(components.dryness)
+        assert.ok(components.burner_count)
+        thinq.emit('data', LOG_WARMING) // moisture 186 and 93
+        assert.equal(ha.devices[DEVICE_ID].properties.dryness, 42)
+        assert.equal(ha.devices[DEVICE_ID].properties.burner_count, 1)
+        thinq.emit('data', LOG_HOT) // both at 220
+        assert.equal(ha.devices[DEVICE_ID].properties.dryness, 100)
+        assert.equal(ha.devices[DEVICE_ID].properties.burner_count, 7)
+    })
+})
+
+describe('BDVG_FX0003_US Wi-Fi signal', () => {
+    const packet = (rssi: number) => ({ cmd: 'device_packet', type: 1, data: 'AA0730C302F3BB', rssi })
+
+    test('publishes the RSSI, skipping no-reading values and small changes', () => {
+        const { ha, thinq } = makeDevice()
+        assert.ok((ha.devices[DEVICE_ID].config as { components: Record<string, unknown> }).components.rssi)
+        const emit = (rssi: number) =>
+            Object.getPrototypeOf(MockThinq2Device.prototype).emit.call(thinq, 'rawPacket', packet(rssi))
+        emit(-100)
+        assert.equal(ha.devices[DEVICE_ID].properties.rssi, undefined)
+        emit(-47)
+        assert.equal(ha.devices[DEVICE_ID].properties.rssi, -47)
+        emit(-48)
+        assert.equal(ha.devices[DEVICE_ID].properties.rssi, -47)
+        emit(-51)
+        assert.equal(ha.devices[DEVICE_ID].properties.rssi, -51)
+    })
+})

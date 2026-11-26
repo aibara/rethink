@@ -234,3 +234,51 @@ describe(`${MODEL_ID} cook reports`, () => {
         assert.equal(ha.devices[DEVICE_ID].properties.cook_energy, undefined)
     })
 })
+
+// From the MHES1738F's capture, 2026-11-19: a 4:00 Kitchen Timer, set while the last cook still showed Done.
+const TIMER_SET = buf(
+    'AA0041B2000C2D0A01030000000100000000000000014300000000000000000000000000000000000000000000000000000000007CBB',
+)
+const TIMER_3_59_DONE = buf(
+    'AA6241EC053000014000000000000000FF030D000000000000000000000000000000C3000000005314008080808001000000053000015500000000000000FF030D00000000000000033B000000000000C3000000005314008080808001000000B9BB',
+)
+const TIMER_3_33_IDLE = buf(
+    'AA6241EC003000015500000000000000FF030D000000000000000323000000000000C3000000005314008080808001000000003000015500000000000000FF030D000000000000000321000000000000C300000000531400808080800100000056BB',
+)
+const TIMER_RANG_EVENT = buf(
+    'AA0041B2000C2D0A0103000000030000000000000000000000000000000000000000000000000000000000000000000000000000B2BB',
+)
+const TIMER_0_00 = buf(
+    'AA6241EC003000015500000000000000FF030D000000000000000001000000000000C3000000005314008080808001000000003000015500000000000000FF030D000000000000000000000000000000C3000000005314008080808001000000EFBB',
+)
+const TIMER_CLEARED_EVENT = buf(
+    'AA0041B2000C2D0A01030000000000000000000000033C3C43000000000000000000000000000000000000000000000000000000F7BB',
+)
+
+describe(`${MODEL_ID} kitchen timer`, () => {
+    test('publishes the countdown through Done and Idle, and an event when it rings', () => {
+        const { ha, thinq } = makeDevice()
+        const p = () => ha.devices[DEVICE_ID].properties
+        const components = (ha.devices[DEVICE_ID].config as { components: Record<string, unknown> }).components
+        assert.ok(components.timer_remaining)
+        assert.ok(components.timer_finished)
+        thinq.emit('data', TIMER_SET)
+        assert.equal(p().timer_finished, undefined)
+        thinq.emit('data', TIMER_3_59_DONE)
+        assert.equal(p().timer_remaining, 239)
+        assert.equal(p().status, 'Done')
+        thinq.emit('data', TIMER_3_33_IDLE)
+        assert.equal(p().timer_remaining, 213)
+        assert.equal(p().status, 'Idle')
+        thinq.emit('data', TIMER_RANG_EVENT)
+        assert.equal(p().timer_finished, JSON.stringify({ event_type: 'finished' }))
+        thinq.emit('data', TIMER_0_00)
+        assert.equal(p().timer_remaining, 0)
+    })
+
+    test('a cleared timer is not a finish', () => {
+        const { ha, thinq } = makeDevice()
+        thinq.emit('data', TIMER_CLEARED_EVENT)
+        assert.equal(ha.devices[DEVICE_ID].properties.timer_finished, undefined)
+    })
+})

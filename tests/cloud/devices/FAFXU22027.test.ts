@@ -289,3 +289,14 @@ describe('FAFXU22027 cycle', () => {
         assert.equal(ha.devices[DEVICE_ID].properties.water_temp, undefined)
     })
 })
+
+describe('FAFXU22027 water', () => {
+    test('publishes the water figure from the end-of-cycle summary', () => {
+        const { ha, thinq } = makeDevice()
+        assert.ok((ha.devices[DEVICE_ID].config as { components: Record<string, unknown> }).components.water)
+        thinq.emit('data', SUMMARY) // a wash with +1 Extra Rinse
+        assert.equal(ha.devices[DEVICE_ID].properties.water, 85)
+        thinq.emit('data', TUB_SUMMARY)
+        assert.equal(ha.devices[DEVICE_ID].properties.water, 73)
+    })
+})

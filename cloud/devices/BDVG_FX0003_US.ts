@@ -6,6 +6,7 @@ import { allowExtendedType } from '@/util/casting'
 import AABBDevice from './aabb_device'
 import { Enum } from '@/util/enum'
 import { ENDING_MELODY } from './ending_melody'
+import { SIGNAL_COMPONENT } from './t2_device'
 
 // LG DLEX6700B electric dryer: long AABB frames carrying a 42-byte record.
 //
@@ -125,6 +126,17 @@ const LOG_INNER_LEN = 79
 const LOG_PREFIX = Buffer.from([0x0a, 0x02, 0x04, 0x65])
 const LOG_EXHAUST_TEMP_OFFSET = 13 + 34
 const EXHAUST_TEMP_MAX = 120
+// body[20..24] and body[25..29] are two moisture readings, one sample a minute, oldest first. Both climb as
+// the load dries and stop at 220 (0xdc): on the DLGX5501V's Very/Medium High dries they reached it 14-19
+// minutes in, as the remaining time dropped to ~20 minutes, and a load put in dry started at 219-220.
+// Published as a percentage of 220, from the lower (wetter) of the two latest samples.
+const LOG_MOISTURE_A_OFFSET = 13 + 24
+const LOG_MOISTURE_B_OFFSET = 13 + 29
+const MOISTURE_DRY = 220
+// body[71] counts up from 0 through each dry, 12-15 over a 33-minute heat on Normal/Very, 3-5 on two Energy
+// Saver dries whose exhaust stayed at room temperature for most of the cycle. It goes up only over the minutes
+// the exhaust heats, about every two minutes while the burner cycles: probably the burner's ignitions.
+const LOG_BURNER_COUNT_OFFSET = 13 + 71
 // What follows the id in every event: 0b 0a 02 04 0b, 03 0a 02 04 03, ...
 const EVENT_SIGNATURE = Buffer.from([0x0a, 0x02, 0x04])
 const EVENT_INNER_LEN = 18
@@ -471,6 +483,24 @@ export default class Device extends AABBDevice {
                         unit_of_measurement: '°C',
                         state_class: 'measurement',
                     },
+                    dryness: {
+                        platform: 'sensor',
+                        unique_id: '$deviceid-dryness',
+                        state_topic: '$this/dryness',
+                        name: 'Dryness',
+                        icon: 'mdi:water-percent',
+                        unit_of_measurement: '%',
+                        state_class: 'measurement',
+                    },
+                    burner_count: {
+                        platform: 'sensor',
+                        unique_id: '$deviceid-burner_count',
+                        state_topic: '$this/burner_count',
+                        name: 'Burner ignitions',
+                        icon: 'mdi:fire',
+                        entity_category: 'diagnostic',
+                    },
+                    rssi: SIGNAL_COMPONENT,
                     cycle_count: {
                         platform: 'sensor',
                         unique_id: '$deviceid-cycle_count',
@@ -793,6 +823,10 @@ export default class Device extends AABBDevice {
                     return
                 const temp = buf[LOG_EXHAUST_TEMP_OFFSET]
                 if (temp > 0 && temp < EXHAUST_TEMP_MAX) this.publishProperty('exhaust_temp', temp)
+                const moisture = Math.min(buf[LOG_MOISTURE_A_OFFSET], buf[LOG_MOISTURE_B_OFFSET])
+                if (moisture > 0 && moisture <= MOISTURE_DRY)
+                    this.publishProperty('dryness', Math.round((moisture / MOISTURE_DRY) * 100))
+                this.publishProperty('burner_count', buf[LOG_BURNER_COUNT_OFFSET])
                 return
             }
         }
