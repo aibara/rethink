@@ -137,7 +137,10 @@ export class Connection extends TypedEmitter<ConnectionEvents> {
         }
         const configPayload = JSON.stringify(recursiveReplace(config, replacements))
         log('publish', configPayload)
-        this.client.publish(discoveryTopic + '/config', configPayload)
+        // Retained, so HA creates the entities as soon as it subscribes after a restart instead of
+        // waiting for our republish on its birth message. If HA shuts down before a device's entities
+        // exist, it drops their saved state (e.g. an event entity's last timestamp comes back unknown).
+        this.client.publish(discoveryTopic + '/config', configPayload, { retain: true })
     }
 
     publishProperty(
