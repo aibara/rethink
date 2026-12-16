@@ -4,14 +4,25 @@ import { type Connection } from '../homeassistant'
 import { allowExtendedType } from '@/util/casting'
 import { type Metadata } from '../thinq'
 import { Enum } from '@/util/enum'
-import { FAN_MODES, MODES, SWING_H_MODES, SWING_MODES } from './RAC_056905_WW'
+import { FAN_MODES, MODES, SWING_H_MODES, SWING_MODES } from './ac/enums'
+import { airPurifyComponent, climateComponent, jetComponent, powerComponent } from './ac/climate'
 import T1Device from './t1_device'
 
 type Status = Record<string, string>
 
+// The whole-unit power is not part of the status push, it has to be asked for (the reply has the same
+// envelope as a status push)
+const POWER_QUERY = { Cmd: 'Config', CmdOpt: 'Get', Value: 'InOutInstantPower', Format: 'B64', Data: '' }
+const POWER_QUERY_INTERVAL = 30_000
+// Not every unit is known to answer. If it never does, stop asking and never expose the entity
+const POWER_QUERY_MAX_UNANSWERED = 3
+
 export default class Device extends T1Device {
     lastStatus: Status | undefined
     private readonly reported = new Set<string>()
+    private powerTimer: ReturnType<typeof setInterval> | undefined
+    private powerQueriesUnanswered = 0
+    private powerExposed = false
 
     constructor(HA: Connection, thinq: Thinq1Device, meta: Metadata) {
         super(HA, thinq, meta)
@@ -19,51 +30,21 @@ export default class Device extends T1Device {
             allowExtendedType({
                 ...HADevice.config(meta, { name: 'LG Air Conditioner' }),
                 components: {
-                    climate: {
-                        platform: 'climate',
-                        unique_id: '$deviceid-climate',
-                        name: null,
-                        temperature_unit: 'C',
-                        temp_step: 1,
-                        precision: 0.5,
-                        min_temp: 18,
-                        max_temp: 30,
+                    climate: climateComponent({
+                        topicPrefix: '$this/',
                         modes: ['off', ...MODES.options],
-                        mode_state_topic: '$this/mode',
-                        mode_command_topic: '$this/mode/set',
-                        current_temperature_topic: '$this/current_temperature',
-                        temperature_state_topic: '$this/temperature',
-                        temperature_command_topic: '$this/temperature/set',
-                        fan_modes: FAN_MODES.options,
-                        fan_mode_state_topic: '$this/fan_mode',
-                        fan_mode_command_topic: '$this/fan_mode/set',
-                        swing_modes: SWING_MODES.options,
-                        swing_mode_state_topic: '$this/swing_mode',
-                        swing_mode_command_topic: '$this/swing_mode/set',
-                        swing_horizontal_modes: SWING_H_MODES.options,
-                        swing_horizontal_mode_state_topic: '$this/swing_horizontal_mode',
-                        swing_horizontal_mode_command_topic: '$this/swing_horizontal_mode/set',
-                    },
-                    jet: {
-                        platform: 'switch',
-                        unique_id: '$deviceid-jet',
-                        state_topic: '$this/jet',
-                        command_topic: '$this/jet/set',
-                        name: 'Jet',
-                        icon: 'mdi:wind-power',
-                        entity_category: 'config',
-                        optimistic: true,
-                    },
+                        fans: FAN_MODES.options,
+                        swing: SWING_MODES.options,
+                        swingH: SWING_H_MODES.options,
+                        step: 1,
+                        precision: 0.5,
+                        range: [18, 30],
+                    }),
+                    jet: { ...jetComponent(), state_topic: '$this/jet', command_topic: '$this/jet/set' },
                     airclean: {
-                        platform: 'switch',
-                        unique_id: '$deviceid-airclean',
+                        ...airPurifyComponent(),
                         state_topic: '$this/airclean',
                         command_topic: '$this/airclean/set',
-                        /* Same desc as in lg_thinq */
-                        name: 'Air purify',
-                        icon: 'mdi:air-purifier',
-                        entity_category: 'config',
-                        optimistic: true,
                     },
                 },
             }),
@@ -77,6 +58,7 @@ export default class Device extends T1Device {
         } catch {
             return
         }
+        if (typeof status?.InOutInstantPower === 'string') return this.onPower(status.InOutInstantPower)
         if (typeof status?.Operation !== 'string') return
         // The first pushes after subscribing have every field zeroed; a setpoint of 0 cannot occur otherwise.
         if (status.TempCfg === '0') return
@@ -91,6 +73,46 @@ export default class Device extends T1Device {
         this.publishProperty('swing_horizontal_mode', this.label(SWING_H_MODES, status.WDirHStep, 'WDirHStep'))
         this.publishProperty('jet', status.Jet === '1' ? 'ON' : 'OFF')
         this.publishProperty('airclean', status.AirClean === '1' ? 'ON' : 'OFF')
+    }
+
+    start() {
+        super.start()
+        clearInterval(this.powerTimer)
+        this.powerTimer = setInterval(() => this.queryPower(), POWER_QUERY_INTERVAL)
+    }
+
+    drop() {
+        clearInterval(this.powerTimer)
+        this.powerTimer = undefined
+        super.drop()
+    }
+
+    private queryPower() {
+        if (!this.powerExposed && this.powerQueriesUnanswered >= POWER_QUERY_MAX_UNANSWERED) {
+            clearInterval(this.powerTimer)
+            this.powerTimer = undefined
+            return
+        }
+        this.powerQueriesUnanswered++
+        this.stream.send({ ...POWER_QUERY })
+    }
+
+    // The reading has an offset of about 50 W: a switched-off unit reads 50 W, while its real idle consumption is
+    // around 4 W. The same correction as for the single-split TLV units is applied, see ac/features/power_meter.ts.
+    // Multi-split units, for which the TLV variant skips it, cannot be told apart here.
+    private onPower(raw: string) {
+        const reading = Number(raw)
+        if (raw.trim() === '' || !Number.isFinite(reading)) return
+        this.powerQueriesUnanswered = 0
+
+        if (!this.powerExposed) {
+            // A unit without the meter may keep answering with 0. Only a positive reading proves that there is one.
+            if (reading <= 0) return
+            this.powerExposed = true
+            const config = this.config!
+            this.setConfig({ ...config, components: { ...config.components, energy_current: powerComponent() } })
+        }
+        this.publishProperty('energy_current', Math.max(5, reading - 60))
     }
 
     private label(table: Enum<string>, raw: string | undefined, field: string) {
